@@ -412,7 +412,8 @@ test('Início abre diretamente, sem ponte pelo DOM, e os atalhos mudam de aba', 
     expect(global.fetch.mock.calls.map(([, options]) => JSON.parse(options.body).action).filter(action => action !== 'getAnalyticsPreference')).toEqual(['getInitialAppData', 'bootstrap']);
     fireEvent.click(screen.getByRole('button', { name: 'Voltar ao Início' }));
     fireEvent.click(screen.getByRole('button', { name: 'Ver financeiro' }));
-    expect(await screen.findByText('Situação Anual')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Minhas finanças' })).toBeInTheDocument();
+    expect(container.querySelector('[data-cba-finance-2027]')).not.toBeNull();
   } finally {
     global.fetch = previousFetch;
     window.localStorage.removeItem('cba_session_v1');
@@ -492,6 +493,42 @@ test('Meu CBA abre pelo cabeçalho de outra aba mesmo se o Início falhar; naveg
     expect(await screen.findByText(/Visão do elenco em/)).toBeInTheDocument();
   } finally {
     global.fetch = previousFetch;
+    window.localStorage.removeItem('cba_session_v1');
+    window.localStorage.removeItem('cba_last_tab_v1');
+  }
+});
+
+test.each(['ADMIN','SUPER_ADMIN','MEMBER'])('menu atual abre as novas Finanças para %s, respeitando o acesso', async role => {
+  const token='sessao-financeira-teste';
+  window.localStorage.setItem('cba_session_v1', JSON.stringify({user:{role,name:'Atleta',email:'atleta@cba.test',token},savedAt:Date.now()}));
+  window.localStorage.setItem('cba_last_tab_v1','presenca');
+  const previousFetch=global.fetch;
+  const admin=role!=='MEMBER';
+  global.fetch=jest.fn(async (url,options)=>{
+    const body=JSON.parse(options.body);
+    if(body.action==='getInitialAppData')return {ok:true,json:async()=>({result:'success',data:{dashboard:{players:[],dates:[]},finance:{}}})};
+    if(body.action==='bootstrap' && String(url).includes('/cba-portal'))return {ok:true,json:async()=>({user:{role},athletes:[{id:'a1',name:'Atleta'}],finance:{accessScope:admin?'all':'own',ownerAthleteId:'a1',currentYear:2027,years:[2027],periods:[],dues:[],entries:[],bankSnapshots:[],eventBudgets:[]}})};
+    return {ok:true,json:async()=>({result:'success'})};
+  });
+  try{
+    const {container}=render(<App/>);
+    fireEvent.click(within(screen.getByRole('navigation',{name:'Menu principal'})).getByRole('button',{name:'Finanças',exact:true}));
+    expect(await screen.findByRole('heading',{name:admin?'Finanças do CBA':'Minhas finanças'})).toBeInTheDocument();
+    expect(container.querySelector('[data-cba-finance-2027]')).not.toBeNull();
+    expect(screen.queryByText('Situação Anual')).not.toBeInTheDocument();
+    if(admin){
+      expect(screen.getByText('Saldo PagBank')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button',{name:'Por jogador'}));
+      expect(screen.getByText('Total pago')).toBeInTheDocument();
+      expect(screen.getByText('Pagamento por PIX')).toBeInTheDocument();
+      expect(screen.queryByText('Saldo PagBank')).not.toBeInTheDocument();
+    }else{
+      expect(screen.queryByRole('button',{name:'Visão geral'})).not.toBeInTheDocument();
+      expect(screen.queryByText('Saldo PagBank')).not.toBeInTheDocument();
+      expect(screen.getByText('Pagamento por PIX')).toBeInTheDocument();
+    }
+  }finally{
+    global.fetch=previousFetch;
     window.localStorage.removeItem('cba_session_v1');
     window.localStorage.removeItem('cba_last_tab_v1');
   }

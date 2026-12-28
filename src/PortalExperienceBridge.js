@@ -476,17 +476,39 @@ function NotificationsView({ data, refresh }) {
   <Modal open={preview} title="Confirmar envio" onClose={()=>setPreview(false)}><div className="rounded-2xl border border-slate-700 bg-slate-950 p-4"><Pill tone="emerald">Prévia</Pill><h4 className="text-lg font-black text-white mt-3">{form.title}</h4><p className="text-sm text-slate-400 mt-2">{form.message}</p><p className="text-[10px] text-slate-500 mt-4">Destino: {options.find(x=>x[0]===form.targetTab)?.[1]}</p></div><div className="mt-4 rounded-xl border border-amber-500/20 bg-amber-950/20 p-3 text-xs font-bold text-amber-300">O aviso será registrado para o CBA e enviado aos dispositivos com push cadastrado. Público de contas ativas: {data.notificationAudience||0}.</div><button disabled={busy} onClick={send} className="mt-4 w-full rounded-xl bg-emerald-500 py-3.5 font-black text-slate-950">{busy?'Enviando...':'Enviar agora'}</button></Modal></div>;
 }
 
+// Render Finance directly from the active React route, not via the legacy DOM observer.
+export function FinancePage({ refreshKey = 0 }) {
+  const [data,setData]=useState(null);
+  const [error,setError]=useState('');
+  const [loading,setLoading]=useState(true);
+  const [attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    let current=true;
+    setLoading(true);setError('');
+    portalPost('bootstrap').then(result=>{
+      if(!current)return;
+      if(!result?.finance || !result?.user) throw new Error('Dados financeiros indisponíveis.');
+      setData(result);
+    }).catch(e=>{if(current){setData(null);setError(e?.message||'Falha ao carregar os dados financeiros.');}})
+      .finally(()=>{if(current)setLoading(false);});
+    return ()=>{current=false;};
+  },[refreshKey,attempt]);
+  return <section data-cba-finance-2027="true" aria-label="Finanças CBA">
+    {loading?<Panel className="p-10 text-center"><RefreshCw className="w-6 h-6 animate-spin text-emerald-400 mx-auto"/><p className="text-sm font-bold text-slate-500 mt-3">Atualizando dados financeiros...</p></Panel>:
+      error?<div role="alert"><Empty icon={AlertTriangle} title="Não foi possível carregar Finanças" text={error} action={<button onClick={()=>setAttempt(n=>n+1)} className="rounded-xl bg-slate-800 px-4 py-2.5 text-white font-black">Tentar novamente</button>}/></div>:
+        data?<FinanceView data={data}/>:null}
+  </section>;
+}
+
 const VIEWS = {
-  financas: FinanceView,
   halldafama: HallView,
   estatuto: StatuteView,
   notificacoes: NotificationsView,
 };
 const TITLES = {
-  financas:'Finanças', halldafama:'Hall da Fama', estatuto:'Estatuto', notificacoes:'Avisos'
+  halldafama:'Hall da Fama', estatuto:'Estatuto', notificacoes:'Avisos'
 };
 const HEADING_MATCH = {
-  financas:'Situação Anual',
   halldafama:'Hall da Fama', estatuto:'Estatuto e Documentos Oficiais', notificacoes:'Disparar Push'
 };
 
