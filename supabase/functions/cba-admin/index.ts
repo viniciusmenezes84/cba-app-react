@@ -73,7 +73,7 @@ Deno.serve(async (req: Request) => {
     };
 
     const refreshFinanceSnapshot = async () => {
-      const { data: entries, error } = await sb.from('finance_entries').select('kind,amount');
+      const { data: entries, error } = await allFinanceRows(()=>sb.from('finance_entries').select('kind,amount').order('id'));
       if (error) throw error;
       const revenue = (entries || []).filter((e: any) => e.kind === 'revenue').reduce((s: number, e: any) => s + Number(e.amount || 0), 0);
       const expense = (entries || []).filter((e: any) => e.kind === 'expense').reduce((s: number, e: any) => s + Number(e.amount || 0), 0);
@@ -84,13 +84,20 @@ Deno.serve(async (req: Request) => {
       return { revenue, expense, balance: revenue - expense + adjustment };
     };
 
+    const allFinanceRows=async(build:()=>any)=>{
+      const rows:any[]=[];const pageSize=500;
+      for(let offset=0;;offset+=pageSize){
+        const q=await build().range(offset,offset+pageSize-1);if(q.error)return q;
+        rows.push(...(q.data||[]));if((q.data||[]).length<pageSize)return {data:rows,error:null};
+      }
+    };
     const loadBootstrap = async () => {
       const [athletesQ, accountsQ, periodsQ, duesQ, entriesQ, gamesQ, eventsQ, medicalQ, notificationsQ, settingsQ, auditQ] = await Promise.all([
         sb.from('athletes').select('*').order('active', { ascending: false }).order('name'),
         sb.from('accounts').select('id,athlete_id,email,role,status,created_at,updated_at').order('email'),
         sb.from('finance_periods').select('*').order('year', { ascending: false }).order('month'),
-        sb.from('member_dues').select('*'),
-        sb.from('finance_entries').select('*').order('occurred_on', { ascending: false }).order('created_at', { ascending: false }).limit(500),
+        allFinanceRows(()=>sb.from('member_dues').select('*').order('athlete_id').order('period_id')),
+        allFinanceRows(()=>sb.from('finance_entries').select('*').order('occurred_on',{ascending:false}).order('id')),
         sb.from('games').select('*').order('game_date', { ascending: false }).order('game_time', { ascending: false }).limit(200),
         sb.from('events').select('*').order('starts_at', { ascending: false }).limit(200),
         sb.from('medical_records').select('*').order('injury_date', { ascending: false }).limit(300),
@@ -550,22 +557,48 @@ Deno.serve(async (req: Request) => {
         const athleteId = text(p.athleteId), periodId = text(p.periodId);
         const amountDue = Math.max(0, num(p.amountDue)); const amountPaid = Math.max(0, num(p.amountPaid));
         const status = p.status === 'exempt' ? 'exempt' : amountPaid <= 0 ? 'pending' : amountPaid >= amountDue ? 'paid' : 'partial';
-        const paidAt = amountPaid > 0 ? (text(p.paidAt) ? new Date(text(p.paidAt)).toISOString() : nowIso()) : null;
-        const { error } = await sb.from('member_dues').upsert({ athlete_id: athleteId, period_id: periodId, amount_due: amountDue, amount_paid: amountPaid, status, paid_at: paidAt, note: text(p.note) || null }, { onConflict: 'athlete_id,period_id' });
-        if (error) throw error;
-        const { error: delError } = await sb.from('finance_entries').delete().eq('athlete_id', athleteId).eq('period_id', periodId).eq('kind', 'revenue').eq('category', 'mensalidade'); if (delError) throw delError;
-        if (amountPaid > 0) {
-          const { error: insError } = await sb.from('finance_entries').insert({ occurred_on: paidAt ? paidAt.slice(0,10) : today(), kind: 'revenue', amount: amountPaid, category: 'mensalidade', description: 'Mensalidade', athlete_id: athleteId, period_id: periodId, created_by: account.id }); if (insError) throw insError;
-        }
+        const paymentDate=text(p.paidAt);
+        if(paymentDate && (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)||!Number.isFinite(Date.parse(paymentDate))||new Date(paymentDate).toISOString().slice(0,10)!==paymentDate||paymentDate>today()))return fail('Data de pagamento inválida.','VALIDATION_ERROR');
+        const {error}=await sb.rpc('cba_save_due_v2',{p_athlete:athleteId,p_period:periodId,p_due:amountDue,p_paid:amountPaid,p_status:status,p_note:text(p.note)||null,p_date:paymentDate||null,p_actor:account.id});
+        if(error)throw error;
         await refreshFinanceSnapshot();
         await audit('admin_save_due', 'member_dues', `${athleteId}:${periodId}`, { amountDue, amountPaid, status });
         return json({ result: 'success', message: 'Mensalidade atualizada.' });
       }
 
+      case 'saveFinanceBankSnapshot': {
+        const date = text(p.date), balance = Number(p.balance), opening = p.opening === true;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10)!==date || date>today() || p.balance==='' || !Number.isFinite(balance) || Math.abs(balance)>100000000 || (opening && !date.endsWith('-01-01'))) return fail('Data ou saldo inválido.', 'VALIDATION_ERROR');
+        const key = 'finance_bank_'+date+(opening?'_opening':'');
+        const value = {date,balance:Math.round(balance*100)/100,opening};
+        const {data:old,error:readError}=await sb.from('app_settings').select('value').eq('key',key).maybeSingle(); if(readError)throw readError;
+        const {error}=await sb.from('app_settings').upsert({key,value,is_public:false},{onConflict:'key'});if(error)throw error;
+        await audit('admin_save_finance_bank','app_settings',key,{before:old?.value||null,after:value});
+        return json({result:'success',message:'Saldo PagBank salvo.'});
+      }
+      case 'saveFinanceEventBudget': {
+        const year=Number(p.year),name=text(p.name).trim(),incomeBudget=Number(p.incomeBudget),expenseBudget=Number(p.expenseBudget);
+        if(!Number.isInteger(year)||year<2020||year>2100||!name||name.length>100||![incomeBudget,expenseBudget].every(v=>Number.isFinite(v)&&v>=0&&v<=100000000)||p.incomeBudget===''||p.expenseBudget==='')return fail('Orçamento inválido.','VALIDATION_ERROR');
+        const key='finance_event_'+year+'_'+name.toLowerCase();
+        const value={year,name,incomeBudget:Math.round(incomeBudget*100)/100,expenseBudget:Math.round(expenseBudget*100)/100};
+        const {data:old,error:readError}=await sb.from('app_settings').select('value').eq('key',key).maybeSingle();if(readError)throw readError;
+        const {error}=await sb.from('app_settings').upsert({key,value,is_public:false},{onConflict:'key'});if(error)throw error;
+        await audit('admin_save_finance_event','app_settings',key,{before:old?.value||null,after:value});
+        return json({result:'success',message:'Orçamento do evento salvo.'});
+      }
+      case 'saveFinanceYield': {
+        const date=text(p.date), amount=Number(p.amount);
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>today()||!Number.isFinite(amount)||amount<=0||amount>100000000)return fail('Data ou rendimento inválido.','VALIDATION_ERROR');
+        const {data,error}=await sb.rpc('cba_record_monthly_yield',{p_date:date,p_amount:Math.round(amount*100)/100,p_actor:account.id});if(error)throw error;
+        await refreshFinanceSnapshot();await audit('admin_save_finance_yield','finance_entry',String(data),{date,amount});
+        return json({result:'success',message:'Rendimento mensal registrado.'});
+      }
       case 'saveFinanceEntry': {
         const id = text(p.id);
         const kind = p.kind === 'expense' ? 'expense' : 'revenue';
-        const row: any = { occurred_on: text(p.occurred_on) || today(), kind, amount: Math.max(0.01, num(p.amount)), category: text(p.category) || 'outras', description: text(p.description) || null, created_by: account.id };
+        const amount=Number(p.amount), receipt=text(p.receipt_url), category=text(p.category)||'outras';
+        if(!Number.isFinite(amount)||amount<=0||amount>100000000|| (receipt && (!/^https:\/\//i.test(receipt)||receipt.length>2000)) || category.toLowerCase()==='rendimento' || category.toLowerCase()==='mensalidade')return fail('Valor/comprovante inválido ou categoria reservada. Use o formulário específico.','VALIDATION_ERROR');
+        const row: any = { occurred_on: text(p.occurred_on) || today(), kind, amount: Math.round(amount*100)/100, category, description: text(p.description) || null, receipt_url:receipt||null,event_name:text(p.event_name).trim()||null,created_by: account.id };
         if (id) { const { error } = await sb.from('finance_entries').update(row).eq('id', id); if (error) throw error; }
         else { const { error } = await sb.from('finance_entries').insert(row); if (error) throw error; }
         await refreshFinanceSnapshot();
@@ -574,8 +607,10 @@ Deno.serve(async (req: Request) => {
       }
 
       case 'deleteFinanceEntry': {
-        const id = text(p.id); const { error } = await sb.from('finance_entries').delete().eq('id', id); if (error) throw error;
-        await refreshFinanceSnapshot(); await audit('admin_delete_finance_entry', 'finance_entry', id);
+        const id = text(p.id); const {data:old,error:readError}=await sb.from('finance_entries').select('*').eq('id',id).maybeSingle();if(readError)throw readError;
+        if(old?.period_id || old?.category==='mensalidade')return fail('Mensalidades devem ser ajustadas pela competência.','VALIDATION_ERROR');
+        const { error } = await sb.from('finance_entries').delete().eq('id', id); if (error) throw error;
+        await refreshFinanceSnapshot(); await audit('admin_delete_finance_entry', 'finance_entry', id, {before:old});
         return json({ result: 'success', message: 'Lançamento excluído.' });
       }
 
