@@ -213,7 +213,7 @@ Deno.serve(async (req: Request) => {
         sb.from('daily_stats').select('athlete_id,stat_date,pts2,pts3,reb,ast,blk').order('stat_date'),
         sb.from('finance_periods').select('*').order('year',{ascending:false}).order('month'),
         sb.from('member_dues').select('*'),
-        sb.from('finance_entries').select('id,occurred_on,kind,amount,category,description,athlete_id,period_id').order('occurred_on',{ascending:false}).limit(1000),
+        sb.from('finance_entries').select('id,occurred_on,kind,amount,category,description,athlete_id,period_id,receipt_url,event_name').order('occurred_on',{ascending:false}).limit(1000),
         sb.from('games').select('*').order('game_date',{ascending:false}).order('game_time',{ascending:false}),
         sb.from('game_confirmations').select('game_id,athlete_id'),
         sb.from('events').select('*').order('starts_at',{ascending:false}),
@@ -263,7 +263,7 @@ Deno.serve(async (req: Request) => {
           aggregateByYear[key].outstanding += Math.max(0,amountDue-amountPaid);
         }
       }
-      const years = [...new Set(periods.map(x=>Number(x.year)))].sort((a,b)=>b-a);
+      const years = [...new Set([...periods.map(x=>Number(x.year)),...(isAdmin?entries.map(e=>Number(String(e.occurred_on).slice(0,4))):[]),...(isAdmin?Object.keys(settings).filter(key=>key.startsWith('finance_bank_')||key.startsWith('finance_event_')).map(key=>Number(key.split('_')[2].slice(0,4))):[])])].filter(y=>Number.isInteger(y)&&y>=2020&&y<=2100).sort((a,b)=>b-a);
       const currentYear = Number(todayBahia().slice(0,4));
       if (!years.includes(currentYear)) years.unshift(currentYear);
 
@@ -330,6 +330,8 @@ Deno.serve(async (req: Request) => {
           ownerAthleteId:account.athlete_id,
           aggregateByYear,
           entries:isAdmin ? entries : [],
+          bankSnapshots:isAdmin ? Object.entries(settings).filter(([key])=>key.startsWith('finance_bank_')).map(([,value])=>value) : [],
+          eventBudgets:isAdmin ? Object.entries(settings).filter(([key])=>key.startsWith('finance_event_')).map(([,value])=>value) : [],
           summary:isAdmin ? { revenue,expense,balance:revenue-expense+adjustment } : null,
           monthlyFee:Number(settings.monthly_fee || 20),
           pixCode:String(settings.pix_code || '')
