@@ -203,6 +203,15 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === 'bootstrap') {
+      const allFinanceRows=async(build:()=>any)=>{
+        const rows:any[]=[];const pageSize=500;
+        for(let offset=0;;offset+=pageSize){
+          const q=await build().range(offset,offset+pageSize-1);
+          if(q.error)return q;
+          rows.push(...(q.data||[]));
+          if((q.data||[]).length<pageSize)return {data:rows,error:null};
+        }
+      };
       const [
         athletesQ, attendanceQ, statsQ, periodsQ, duesQ, entriesQ,
         gamesQ, gameConfirmationsQ, eventsQ, eventAttendeesQ,
@@ -212,8 +221,8 @@ Deno.serve(async (req: Request) => {
         sb.from('attendance_records').select('athlete_id,attendance_date,status').order('attendance_date'),
         sb.from('daily_stats').select('athlete_id,stat_date,pts2,pts3,reb,ast,blk').order('stat_date'),
         sb.from('finance_periods').select('*').order('year',{ascending:false}).order('month'),
-        sb.from('member_dues').select('*'),
-        sb.from('finance_entries').select('id,occurred_on,kind,amount,category,description,athlete_id,period_id,receipt_url,event_name').order('occurred_on',{ascending:false}).limit(1000),
+        allFinanceRows(()=>sb.from('member_dues').select('*').order('athlete_id').order('period_id')),
+        allFinanceRows(()=>sb.from('finance_entries').select('id,occurred_on,kind,amount,category,description,athlete_id,period_id,receipt_url,event_name').order('occurred_on',{ascending:false}).order('id')),
         sb.from('games').select('*').order('game_date',{ascending:false}).order('game_time',{ascending:false}),
         sb.from('game_confirmations').select('game_id,athlete_id'),
         sb.from('events').select('*').order('starts_at',{ascending:false}),
