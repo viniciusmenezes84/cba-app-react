@@ -20,34 +20,16 @@ const MesarioDashboard = lazy(() => import('./MesarioDashboard'));
 const SorteioDashboard = lazy(() => import('./SorteioDashboard'));
 const DmDashboard = lazy(() => import('./DmDashboard'));
 const PortalExperienceBridge = lazy(() => import('./PortalExperienceBridge'));
+const FinancePage = lazy(() => import('./PortalExperienceBridge').then(module => ({ default: module.FinancePage })));
 const CbaHistory = lazy(() => import('./CbaHistory'));
 
 function ActiveBridges({ tab }) {
     return <Suspense fallback={null}>
-        {['financas', 'halldafama', 'estatuto', 'notificacoes'].includes(tab) && <PortalExperienceBridge />}
+        {['halldafama', 'estatuto', 'notificacoes'].includes(tab) && <PortalExperienceBridge />}
     </Suspense>;
 }
 
 // Constantes Globais
-
-// Funções puras de finanças
-const getEnhancedStatus = (monthName, originalStatus) => {
-    const statusStr = String(originalStatus || '').trim().toLowerCase();
-    if (statusStr === 'isento') return { text: 'Isento', code: 'isento' };
-    if (statusStr === '20') return { text: 'Pago', code: 'pago' };
-    const monthMap = { "janeiro": 0, "fevereiro": 1, "março": 2, "abril": 3, "maio": 4, "junho": 5, "julho": 6, "agosto": 7, "setembro": 8, "outubro": 9, "novembro": 10, "dezembro": 11 };
-    if (monthMap[monthName.toLowerCase()] < new Date().getMonth()) return { text: 'Em Atraso', code: 'atraso' };
-    return { text: 'Pendente', code: 'pendente' };
-};
-
-const calculatePlayerDebt = (player, financeData) => {
-    if(!financeData?.paymentHeaders || !player) return 0;
-    let debt = 0;
-    financeData.paymentHeaders.forEach(m => {
-        if(getEnhancedStatus(m, player.statuses[m]).code === 'atraso') debt += 20;
-    });
-    return debt;
-};
 
 // --- CONTEXTO DE TEMA ---
 const ThemeProvider = ({ children }) => {
@@ -339,140 +321,6 @@ const PresencaTab = ({ nextGame, currentUser, isAdmin, onAttendanceUpdate }) => 
         </Suspense>
     </div>
 );
-
-// 3. ABA FINANÇAS
-const FinancasTab = ({ financeData, isLoading, error, currentUser, isAdmin, pixCode }) => {
-    const [selectedPlayer, setSelectedPlayer] = useState('');
-    const [isSending, setIsSending] = useState(false);
-    const [emailMessage, setEmailMessage] = useState({ text: '', type: '' });
-    const [copySuccess, setCopySuccess] = useState('');
-
-    useEffect(() => {
-        if (!financeData?.paymentStatus?.length) return;
-        if (isAdmin) setSelectedPlayer(financeData.paymentStatus[0].player);
-        else setSelectedPlayer(financeData.paymentStatus.find(p => p.player.toLowerCase() === currentUser.name.toLowerCase())?.player || '');
-    }, [financeData, isAdmin, currentUser.name]);
-
-    const adminStats = useMemo(() => {
-        if(!financeData?.paymentStatus) return { totalReceber: 0, inadimplentes: [] };
-        let totalReceber = 0; let inadimplentes = [];
-        financeData.paymentStatus.forEach(p => {
-            const debt = calculatePlayerDebt(p, financeData);
-            if (debt > 0) { totalReceber += debt; inadimplentes.push({ name: p.player, debt }); }
-        });
-        inadimplentes.sort((a,b) => b.debt - a.debt);
-        return { totalReceber, inadimplentes };
-    }, [financeData]);
-
-    const handleSendReports = async () => {
-        setIsSending(true); setEmailMessage({ text: 'Enviando e-mails...', type: 'info' });
-        try {
-            const data = await api.post({ action: 'sendFinanceReports' });
-            if (data.result === 'success') setEmailMessage({ text: data.message, type: 'success' });
-            else throw new Error(data.message);
-        } catch (err) { setEmailMessage({ text: `Erro: ${err.message}`, type: 'error' }); } 
-        finally { setIsSending(false); }
-    };
-
-    const handleCopyPix = async () => {
-        const success = await copyToClipboard(pixCode);
-        if (success) { setCopySuccess('Copiado!'); setTimeout(() => setCopySuccess(''), 2000); }
-    };
-
-    if (isLoading) return <Loader message="Sincronizando cofre..." />;
-    if (error) return <p className="text-center text-red-500 py-8">{typeof error === 'object' ? error.message : error}</p>;
-    if (!financeData) return <p className="text-center text-slate-500 py-8">Nenhum dado financeiro encontrado.</p>;
-
-    const playerData = financeData.paymentStatus?.find(p => p.player === selectedPlayer);
-    const playerDebt = calculatePlayerDebt(playerData, financeData);
-
-    return (
-        <div className="space-y-8">
-            {isAdmin && <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <GlassCard className="bg-indigo-600 !text-white text-center"><h3 className="font-bold text-sm uppercase opacity-80">Saldo em Caixa</h3><p className="text-4xl font-black mt-1">R$ {financeData.summary.balance.toFixed(2)}</p></GlassCard>
-                <GlassCard className="text-center"><h3 className="text-slate-500 font-bold text-sm uppercase">Total Receitas</h3><p className="text-3xl font-bold text-emerald-500 mt-1">R$ {financeData.summary.revenue.toFixed(2)}</p></GlassCard>
-                <GlassCard className="text-center"><h3 className="text-slate-500 font-bold text-sm uppercase">Total Despesas</h3><p className="text-3xl font-bold text-rose-500 mt-1">R$ {financeData.summary.expense.toFixed(2)}</p></GlassCard>
-            </div>}
-
-            {isAdmin && (
-                <GlassCard className="border-orange-500/30">
-                    <div className="flex justify-between items-center mb-6">
-                        <h3 className="text-xl font-bold text-slate-800 dark:text-white">Painel de Cobrança</h3>
-                        <span className="px-4 py-1 bg-orange-100 text-orange-700 rounded-full font-bold">A Receber: R$ {adminStats.totalReceber.toFixed(2)}</span>
-                    </div>
-                    <div className="max-h-60 overflow-y-auto pr-2">
-                        {adminStats.inadimplentes.length === 0 ? <p className="text-emerald-500 font-bold">Todos em dia! 🎉</p> : 
-                        <ul className="space-y-3">
-                            {adminStats.inadimplentes.map(p => (
-                                <li key={p.name} className="flex justify-between p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-700">
-                                    <span className="font-semibold text-slate-800 dark:text-slate-200">{p.name}</span>
-                                    <span className="text-rose-500 font-bold">R$ {p.debt.toFixed(2)}</span>
-                                </li>
-                            ))}
-                        </ul>}
-                    </div>
-                    <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700">
-                        <button onClick={handleSendReports} disabled={isSending} className="w-full bg-cyan-600 text-white font-bold py-3 rounded-xl hover:bg-cyan-700 disabled:opacity-50 transition-all flex items-center justify-center gap-2">
-                            {isSending ? <RefreshCw className="animate-spin w-5 h-5"/> : 'Enviar Relatório por Email'}
-                        </button>
-                        {emailMessage.text && <p className={`mt-2 text-sm text-center font-bold ${emailMessage.type === 'error' ? 'text-rose-500' : 'text-emerald-500'}`}>{emailMessage.text}</p>}
-                    </div>
-                </GlassCard>
-            )}
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                <GlassCard className="lg:col-span-2">
-                    <div className="flex justify-between items-center mb-6">
-                        <h2 className="text-2xl font-bold">Situação Anual</h2>
-                        {isAdmin && <select value={selectedPlayer} onChange={e => setSelectedPlayer(e.target.value)} className="p-3 bg-slate-100 dark:bg-slate-700 rounded-xl font-bold outline-none">{financeData.paymentStatus?.map(p => <option key={p.player} value={p.player}>{p.player}</option>)}</select>}
-                    </div>
-
-                    {playerData && (
-                        <div>
-                            {playerDebt > 0 && (
-                                <div className="mb-6 p-4 bg-rose-50 border border-rose-200 dark:bg-rose-900/20 dark:border-rose-800/50 rounded-2xl flex items-center justify-between">
-                                    <div><h4 className="text-rose-700 dark:text-rose-400 font-bold text-lg">Atenção! Há pendências.</h4><p className="text-sm text-rose-600/80 dark:text-rose-400/80">Regularize sua situação para não perder benefícios.</p></div>
-                                    <span className="text-3xl font-black text-rose-700 dark:text-rose-400">R$ {playerDebt.toFixed(2)}</span>
-                                </div>
-                            )}
-                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 mt-2">
-                                {financeData.paymentHeaders?.map(month => {
-                                    const status = getEnhancedStatus(month, playerData.statuses[month]);
-                                    const styles = {
-                                        pago: 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-900/20 dark:border-emerald-800/50 dark:text-emerald-400',
-                                        atraso: 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-900/20 dark:border-rose-800/50 dark:text-rose-400',
-                                        pendente: 'bg-slate-50 border-slate-200 text-slate-600 dark:bg-slate-800/50 dark:border-slate-700/50 dark:text-slate-400',
-                                        isento: 'bg-indigo-50 border-indigo-200 text-indigo-700 dark:bg-indigo-900/20 dark:border-indigo-800/50 dark:text-indigo-400'
-                                    };
-                                    return (
-                                        <motion.div whileHover={{ scale: 1.05 }} key={month} className={`flex flex-col p-4 rounded-2xl border shadow-sm ${styles[status.code]}`}>
-                                            <span className="text-[10px] font-bold uppercase tracking-widest opacity-70 mb-2">{month}</span>
-                                            <span className="font-black text-sm leading-tight">{status.text}</span>
-                                        </motion.div>
-                                    );
-                                })}
-                            </div>
-                        </div>
-                    )}
-                </GlassCard>
-
-                <GlassCard className="flex flex-col items-center text-center bg-indigo-600 !text-white relative overflow-hidden">
-                    <div className="absolute -top-24 -right-24 w-64 h-64 bg-white/10 rounded-full blur-3xl"></div>
-                    <div className="relative z-10 w-full">
-                        <h2 className="text-2xl font-bold mb-2">Quitar Débitos</h2>
-                        <p className="text-indigo-200 text-sm mb-6">Use o PIX oficial do CBA.</p>
-                        <div className="bg-white p-3 rounded-2xl mb-6 shadow-2xl inline-block"><img src={`https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent(pixCode)}&size=160x160`} alt="QR Code PIX" className="w-40 h-40 rounded-xl" /></div>
-                        <div className="w-full bg-indigo-800/50 p-4 rounded-2xl flex gap-2 border border-indigo-500/30">
-                            <input type="text" readOnly value={pixCode} className="w-full bg-transparent text-sm outline-none truncate" />
-                            <button onClick={handleCopyPix} aria-label="Copiar código Pix" className="p-2 bg-indigo-500 rounded-lg hover:bg-indigo-400 transition-colors"><Copy className="w-4 h-4"/></button>
-                        </div>
-                        {copySuccess && <p className="text-emerald-400 text-xs font-bold mt-2">{copySuccess}</p>}
-                    </div>
-                </GlassCard>
-            </div>
-        </div>
-    );
-};
 
 // 7. ABA ESTATUTO
 const EstatutoTab = () => {
@@ -1050,7 +898,7 @@ const MainApp = ({ user, onLogout, logoutPending, onProfileUpdated }) => {
                     {activeTab === 'relatorios' && <Suspense fallback={<Loader message="Carregando Relatórios..." />}><ReportsDashboard data={initialData} isAdmin={isAdmin} currentUser={user} /></Suspense>}
                     {activeTab === 'atleta' && <AthleteDashboard {...props} dataError={dataError} />}
                     {activeTab === 'mesario' && <Suspense fallback={<Loader message="Carregando Mesário..." />}><MesarioDashboard data={initialData} onStatsSaved={handleForceRefresh} onCourtModeChange={setCourtMode} /></Suspense>}
-                    {activeTab === 'financas' && <FinancasTab {...props} />}
+                    {activeTab === 'financas' && <Suspense fallback={<Loader message="Carregando Finanças..." />}><FinancePage refreshKey={refreshTrigger} /></Suspense>}
                     {activeTab === 'jogos' && <Suspense fallback={<Loader message="Carregando Jogos..." />}><ScheduleDashboard tab="jogos" refreshKey={refreshTrigger} players={props.allPlayersData} /></Suspense>}
                     {activeTab === 'eventos' && <Suspense fallback={<Loader message="Carregando Eventos..." />}><ScheduleDashboard tab="eventos" refreshKey={refreshTrigger} /></Suspense>}
                     {activeTab === 'sorteio' && <Suspense fallback={<Loader message="Carregando Sorteio..." />}><SorteioDashboard players={props.allPlayersData} dates={props.dates} canSaveTeams={isAdmin || String(user?.role || '').toUpperCase() === 'MEMBER'} /></Suspense>}
