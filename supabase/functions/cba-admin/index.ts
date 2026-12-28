@@ -73,7 +73,7 @@ Deno.serve(async (req: Request) => {
     };
 
     const refreshFinanceSnapshot = async () => {
-      const { data: entries, error } = await sb.from('finance_entries').select('kind,amount');
+      const { data: entries, error } = await allFinanceRows(()=>sb.from('finance_entries').select('kind,amount').order('id'));
       if (error) throw error;
       const revenue = (entries || []).filter((e: any) => e.kind === 'revenue').reduce((s: number, e: any) => s + Number(e.amount || 0), 0);
       const expense = (entries || []).filter((e: any) => e.kind === 'expense').reduce((s: number, e: any) => s + Number(e.amount || 0), 0);
@@ -84,13 +84,20 @@ Deno.serve(async (req: Request) => {
       return { revenue, expense, balance: revenue - expense + adjustment };
     };
 
+    const allFinanceRows=async(build:()=>any)=>{
+      const rows:any[]=[];const pageSize=500;
+      for(let offset=0;;offset+=pageSize){
+        const q=await build().range(offset,offset+pageSize-1);if(q.error)return q;
+        rows.push(...(q.data||[]));if((q.data||[]).length<pageSize)return {data:rows,error:null};
+      }
+    };
     const loadBootstrap = async () => {
       const [athletesQ, accountsQ, periodsQ, duesQ, entriesQ, gamesQ, eventsQ, medicalQ, notificationsQ, settingsQ, auditQ] = await Promise.all([
         sb.from('athletes').select('*').order('active', { ascending: false }).order('name'),
         sb.from('accounts').select('id,athlete_id,email,role,status,created_at,updated_at').order('email'),
         sb.from('finance_periods').select('*').order('year', { ascending: false }).order('month'),
-        sb.from('member_dues').select('*'),
-        sb.from('finance_entries').select('*').order('occurred_on', { ascending: false }).order('created_at', { ascending: false }).limit(500),
+        allFinanceRows(()=>sb.from('member_dues').select('*').order('athlete_id').order('period_id')),
+        allFinanceRows(()=>sb.from('finance_entries').select('*').order('occurred_on',{ascending:false}).order('id')),
         sb.from('games').select('*').order('game_date', { ascending: false }).order('game_time', { ascending: false }).limit(200),
         sb.from('events').select('*').order('starts_at', { ascending: false }).limit(200),
         sb.from('medical_records').select('*').order('injury_date', { ascending: false }).limit(300),
