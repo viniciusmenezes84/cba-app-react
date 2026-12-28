@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { gatewayPost, portalPost, readSession } from './cbaApi';
 import { buildRoundRecap } from './roundRecap';
+import FinanceOverview from './FinanceOverview';
+import { individualTotals,brl } from './financeReport';
 import {
   Activity, AlertTriangle, BarChart3, BellRing, BookOpen, CalendarDays,
   Check, CheckCircle2, Copy, CreditCard, DollarSign, Edit3,
@@ -76,10 +78,10 @@ function financeStatus(due, period) {
   return { label: String(period.due_date||'') < todayBahia() ? 'Vencido' : 'A vencer', tone:String(period.due_date||'') < todayBahia()?'rose':'slate' };
 }
 
-function FinanceView({ data, refresh }) {
+function FinanceView({ data }) {
   const f=data.finance || {};
   // A autorização efetiva vem do backend, nunca de um parâmetro de tela.
-  const isAdmin=String(data.user?.role).toUpperCase()==='ADMIN' && f.accessScope==='all';
+  const isAdmin=['ADMIN','SUPER_ADMIN'].includes(String(data.user?.role).toUpperCase()) && f.accessScope==='all';
   const ownAthleteId=f.ownerAthleteId || '';
   const [year,setYear]=useState(f.currentYear || new Date().getFullYear());
   const [athleteId,setAthleteId]=useState(isAdmin ? (ownAthleteId || data.athletes?.[0]?.id || '') : ownAthleteId);
@@ -88,7 +90,7 @@ function FinanceView({ data, refresh }) {
   const [search,setSearch]=useState('');
   const [copy,setCopy]=useState(false);
   const [copyError,setCopyError]=useState('');
-  const [busy,setBusy]=useState(false);
+  const [financeTab,setFinanceTab]=useState(isAdmin?'overview':'individual');
   const periods=(f.periods||[]).filter(p=>Number(p.year)===Number(year));
   const periodByMonth=new Map(periods.map(p=>[Number(p.month),p]));
   const targetAthleteId=isAdmin ? athleteId : ownAthleteId;
@@ -98,7 +100,7 @@ function FinanceView({ data, refresh }) {
   const yearDebt=months.reduce((sum,m)=>sum+(m.due&&!['exempt','isento'].includes(normalize(m.due.status))?Math.max(0,Number(m.due.amount_due||0)-Number(m.due.amount_paid||0)):0),0);
   const paidCount=months.filter(m=>m.status.label==='Pago'||m.status.label==='Isento').length;
   const recordedCount=months.filter(m=>Boolean(m.due)).length;
-  const group=f.aggregateByYear?.[String(year)] || {amountDue:0,amountPaid:0,outstanding:0};
+  const ownTotals=individualTotals(duesForAthlete,periods,todayBahia());
   const monthlyDues=useMemo(()=>{
     if(!isAdmin) return [];
     const selectedPeriod=monthFilter==='todos' ? null : periodByMonth.get(Number(monthFilter));
@@ -116,12 +118,6 @@ function FinanceView({ data, refresh }) {
       .sort((a,b)=>b.outstanding-a.outstanding||a.name.localeCompare(b.name));
   },[isAdmin,data.athletes,f.dues,periods,monthFilter,filter,search]);
 
-  const prepare=async()=>{
-    setBusy(true);
-    try{await portalPost('prepareFinanceYear',{year:Number(year)});await refresh();}
-    catch(e){window.alert(e.message);}
-    finally{setBusy(false);}
-  };
   const pixPayload=typeof f.pixCode==='string' ? f.pixCode.trim() : '';
   const pixPreview=pixPayload.length>58 ? `${pixPayload.slice(0,38)}…${pixPayload.slice(-14)}` : pixPayload;
   const copyPix=async()=>{
@@ -144,15 +140,14 @@ function FinanceView({ data, refresh }) {
       </select>
     </Header>
 
-    {isAdmin && <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
-      {[['Saldo geral do CBA',money(f.summary?.balance),WalletCards,'text-white'],['Receitas gerais',money(f.summary?.revenue),BarChart3,'text-emerald-300'],['Despesas gerais',money(f.summary?.expense),CreditCard,'text-rose-300'],['A receber pelo CBA · '+year,money(group.outstanding),AlertTriangle,group.outstanding?'text-amber-300':'text-emerald-300']].map(([label,value,Icon,tone])=><Panel key={label} className="p-4"><div className="flex items-center justify-between"><p className="text-[9px] uppercase tracking-wider font-black text-slate-500">{label}</p><Icon className={cx('w-4 h-4',tone)}/></div><p className={cx('text-xl sm:text-2xl font-black mt-2 break-words',tone)}>{value}</p></Panel>)}
-    </div>}
-
+    {isAdmin && <div className="flex gap-2" role="group" aria-label="Abas de finanças">{[['overview','Visão geral'],['individual','Por jogador']].map(([key,label])=><button key={key} aria-pressed={financeTab===key} onClick={()=>setFinanceTab(key)} className={cx('flex-1 sm:flex-none rounded-xl px-5 py-3 text-sm font-black',financeTab===key?'bg-emerald-500 text-slate-950':'bg-slate-800 text-slate-300')}>{label}</button>)}</div>}
+    {isAdmin && financeTab==='overview'?<FinanceOverview finance={f} year={year} today={todayBahia()}/>:<>
+    <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">{[['Total pago',ownTotals.paid],['Vencido',ownTotals.overdue],['A vencer',ownTotals.future],['Falta pagar',ownTotals.overdue+ownTotals.future]].map(([label,value])=><Panel key={label} className="p-4"><p className="text-xs text-slate-400">{label}</p><p className="text-xl font-black text-white mt-2">{brl(value)}</p></Panel>)}</div>
     <Panel className="p-4 sm:p-5"><div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
       <div><Pill tone={isAdmin?'amber':'emerald'}>{isAdmin?'Gestão administrativa':'Meu histórico financeiro'}</Pill><h3 className="text-lg font-black text-white mt-2">{isAdmin?'Todos os pagamentos, atleta por atleta':'Apenas seus pagamentos individuais'}</h3><p className="text-xs text-slate-400 mt-1">{isAdmin?'Consulte quem pagou, quem está pendente, valores e competências.':'Você pode acompanhar somente as suas mensalidades. Valores gerais do clube e pagamentos de outros atletas são restritos aos administradores.'}</p></div>
       <p className="text-sm font-black text-slate-300">{isAdmin?'Ano '+year:!ownAthleteId?'Conta sem atleta vinculado':recordedCount ? money(yearDebt)+' de pendência pessoal' : 'Nenhuma mensalidade lançada para você'}</p>
     </div></Panel>
-    {!periods.length && <Empty icon={CalendarDays} title={`Exercício ${year} ainda não preparado`} text="Nenhuma competência foi criada para este ano. Isso não gera dívida automaticamente." action={isAdmin?<button onClick={prepare} disabled={busy} className="rounded-2xl bg-emerald-500 text-slate-950 px-5 py-3 font-black">{busy?'Preparando...':'Preparar 12 competências'}</button>:null}/>}
+    {!periods.length && <Empty icon={CalendarDays} title={`Exercício ${year} ainda não preparado`} text="Nenhuma competência foi criada para este ano. Isso não gera dívida automaticamente."/>}
 
     {periods.length>0 && <>
       {isAdmin && <Panel className="p-4"><div className="flex flex-col sm:flex-row sm:items-center gap-3 justify-between"><div><p className="text-xs font-black uppercase tracking-wider text-slate-500">Consultar atleta</p><p className="text-sm text-slate-400 mt-1">A situação abaixo é individual.</p></div><select value={targetAthleteId} onChange={e=>setAthleteId(e.target.value)} className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm font-bold text-white">{(data.athletes||[]).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></div></Panel>}
@@ -204,7 +199,8 @@ function FinanceView({ data, refresh }) {
         </div>
       )}
     </Panel>
-    {isAdmin && <Panel className="p-5"><h3 className="text-lg font-black text-white">Lançamentos financeiros do CBA</h3><p className="text-xs text-slate-500 mt-1">Detalhamento exclusivo para administradores.</p><div className="mt-4 space-y-2">{(f.entries||[]).filter(e=>String(e.occurred_on||'').startsWith(String(year))).slice(0,30).map(e=><div key={e.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3"><div className="min-w-0"><p className="text-sm font-black text-white truncate">{e.description||e.category||'Lançamento'}</p><p className="text-[10px] text-slate-500">{fmtDate(e.occurred_on)} · {e.category||'Outros'}</p></div><strong className={e.kind==='revenue'?'text-emerald-300':'text-rose-300'}>{e.kind==='revenue'?'+':'−'}{money(e.amount)}</strong></div>)}{!(f.entries||[]).some(e=>String(e.occurred_on||'').startsWith(String(year)))&&<p className="text-sm text-slate-500 py-4">Nenhum lançamento neste ano.</p>}</div></Panel>}
+    </>}
+
   </div>;
 }
 
